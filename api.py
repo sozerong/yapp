@@ -351,6 +351,20 @@ def ranking(chip: Chip = Query(Chip.shelter, description=" / ".join(f"{k} {v}" f
     return engine.ranking(world(day), chip.value, day, hour, sex.value, limit)
 
 
+@app.get("/app-data", summary="앱이 켜질 때 받는 121곳 최신 실측 (Team1-MVP data.json 형식)")
+def app_data():
+    """m/f 남녀 %, a 10대~60대 이상 %, res 거주자 %, rsb 업종별 [이름, 건수, 금액], today [시각 자리, 인구, 혼잡 단계]. 시각 자리는 시+1"""
+    R, out = rows(), {}
+    today = max(r["time"] for r in R)[:10]
+    for r in R:
+        a = list(r["ages"].values())
+        line = [(r["time"], r["people"][1], r["level"])] + [(n["time"], n["people"][1], n["level"]) for n in r["next"]]
+        out[r["place_name"]] = {"m": r["male"], "f": r["female"], "a": a[1:6] + [round(a[6] + a[7], 1)], "res": r["resident"],
+                                "rsb": sorted(([k, c, w] for k, (c, w) in (r.get("pay") or {}).items()), key=lambda x: -x[1]) or None,
+                                "today": [[int(t[11:13]) + 1, p, l] for t, p, l in line if t[:10] == today]}
+    return {"date": today, "as_of": max(r["time"] for r in R)[5:], "places": out}
+
+
 @app.get("/kyobo", summary="교보문고 15개 지점 일대의 오늘 성비, 나이대, 혼잡도")
 def kyobo(day: Optional[date] = Query(None, alias="date", description="생략하면 오늘"), hour: Optional[int] = Query(None, ge=0, le=23, description="생략하면 지금"), sex: Sex = Sex.N):
     n = datetime.now(sd.KST)
