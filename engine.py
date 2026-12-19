@@ -22,6 +22,8 @@ KYOBO = [("광화문점", "광화문·덕수궁", 9.5, 22), ("합정점", "합�
          ("수유점", "수유역", 10.5, 21.5), ("영등포점", "영등포 타임스퀘어", 10.5, 22), ("여행서점(ODYSSEY:K)", "광화문광장", 10.5, 18), ("강남점", "신논현역·논현역", 9.5, 22),
          ("청량리점", "청량리 제기동 일대 전통시장", 10.5, 20.5), ("이화여대점", "신촌·이대역", 10, 19), ("원그로브점", "서울식물원·마곡나루역", 10.5, 22)]
 
+KYOBO_KM = {"광화문점": 0.06, "합정점": 0.09, "천호점": 0.14, "목동점": 0.17, "가든파이브점": 0.18, "잠실점": 0.27, "건대스타시티점": 0.29, "동대문점": 0.3, "수유점": 0.3, "영등포점": 0.3, "여행서점(ODYSSEY:K)": 0.4, "강남점": 0.49, "청량리점": 0.68, "이화여대점": 0.84, "원그로브점": 0.88}  # 장소 중심에서 지점까지 직선거리, PRD 5.4.3
+
 
 @lru_cache(1)
 def book():
@@ -270,6 +272,20 @@ def ranking(w, chip, d, h, sex="N", limit=10):
                "hidden": lambda x: f"방문객이 {x['visitor']:.0f}%인 곳인데 이 시간엔 {x['level_name']}."}[chip]
         out = [{**brief(x), "score": s(x), "line": say(x)} for x in L]
     return {"chip": chip, "name": CHIPS[chip], "date": f"{d}", "hour": h, "count": len(out), "places": [{"rank": i + 1, **r} for i, r in enumerate(out[:limit])]}
+
+
+def kyobo(w, d, h, sex="N"):
+    """교보문고 15개 지점 일대의 성비, 나이대, 혼잡도와 문 닫을 때까지의 혼잡도"""
+    clock = {b: (o, c) for b, _, o, c in KYOBO}
+    hhmm = lambda t: f"{int(t)}:{'30' if t % 1 else '00'}"
+    out = []
+    for r in ranking(w, "kyobo", d, h, sex, 15)["places"]:
+        x, (o, c) = w.at(d, h).items[r["place_name"]], clock[r["branch"]]
+        line = [w.at(d, t).items[r["place_name"]] | {"hour": t} for t in range(h if r["open"] else int(o), int(c + 0.5)) if t >= h]
+        out.append(r | {"opens": hhmm(o), "km": KYOBO_KM[r["branch"]], "ages": dict(zip(("0-9", "10s", "20s", "30s", "40s", "50s", "60s", "70+"), x["ages"])),
+                        "ratio_kind": x["share_kind"], "measured_at": x["share_time"],
+                        "crowd_line": [{"hour": y["hour"], "level": y["level"], "level_name": y["level_name"], "kind": y["kind"]} for y in line]})
+    return {"date": f"{d}", "hour": h, "notice": "매장 안이 아니라 지점이 있는 일대의 값이에요", "excluded": ["서울대점", "은평점"], "count": len(out), "branches": out}
 
 
 def recommend(w, d, h, age="20", interests=()):

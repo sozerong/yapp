@@ -23,6 +23,7 @@ python3 -m uvicorn api:app --host 0.0.0.0 --port 8000
 |---|---|
 | `/judge?q=성수&date=2026-12-25&hour=17&purpose=walk&tolerance=some&age=20&sex=M` | 결과 화면 전체: 판정 4단계, 커플 밀도, 혼잡도, 시간대별 흐름, 또래·이성, 혼밥, 대신 여기, 이후 코스, 블록 순서 |
 | `/ranking?chip=shelter&date=2026-12-25&hour=17` | 순위. `chip`: shelter 솔로 대피소, calm 기 안 빨리는 곳, meet 인연 명당, solo_meal 혼밥 눈치 제로, hidden 의외로 한산한 명소, kyobo 오늘의 교보문고 |
+| `/kyobo?sex=M` | 교보문고 15개 지점 일대의 오늘 남녀 비율, 나이대, 혼잡도, 영업시간, 문 닫을 때까지의 혼잡도 |
 | `/recommend?date=2026-12-25&hour=17&age=20&interest=walk&interest=cafe` | 추천 장소 카드 1곳. `interest`: exhibition, movie, cafe, walk, shopping, food |
 | `/map?date=2026-12-25&hour=17` | 그 날짜·시각의 121곳 혼잡도, 커플 밀도, 쾌적 점수 |
 | `/analyze?q=홍대` | 장소 분석: 인구, 성비, 나이대, 혼잡도, 커플 지수, 혼밥 적합도, 12시간 예측, 대안 |

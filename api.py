@@ -351,6 +351,13 @@ def ranking(chip: Chip = Query(Chip.shelter, description=" / ".join(f"{k} {v}" f
     return engine.ranking(world(day), chip.value, day, hour, sex.value, limit)
 
 
+@app.get("/kyobo", summary="교보문고 15개 지점 일대의 오늘 성비, 나이대, 혼잡도")
+def kyobo(day: Optional[date] = Query(None, alias="date", description="생략하면 오늘"), hour: Optional[int] = Query(None, ge=0, le=23, description="생략하면 지금"), sex: Sex = Sex.N):
+    n = datetime.now(sd.KST)
+    day = day or n.date()
+    return engine.kyobo(world(day), day, n.hour if hour is None else hour, sex.value)
+
+
 @app.get("/recommend", summary="추천 장소 카드 1곳")
 def recommend(day: date = Day, hour: int = Hour, age: Age = Age.a20, interest: list[Tag] = Query([], description="여러 개 가능. interest=walk&interest=cafe")):
     return engine.recommend(world(day), day, hour, age.value, [t.value for t in interest])
