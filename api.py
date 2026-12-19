@@ -124,17 +124,38 @@ def places(gu: Optional[str] = Query(None, description="예: 강남구. 비우�
     return {"count": len(R), "places": [card(r) for r in R[:limit]]}
 
 
-@app.get("/gu", summary="지역구별 혼잡도 요약")
-def gu_summary():
-    out = {}
+_usual, _usual_lock = {}, threading.Lock()
+
+
+def usual():
+    today = datetime.now(sd.KST).date()
+    with _usual_lock:
+        if today not in _usual:
+            value = sd.usual(sd.api_key(), today)
+            _usual.clear(); _usual[today] = value
+        return _usual[today]
+
+
+@app.get("/gu", summary="자치구 25곳: 실시간 장소 요약과 평소 인구")
+def gu_summary(hour: Optional[int] = Query(None, ge=0, le=23, description="평소 값의 시각. 비우면 지금")):
+    """now: 구 안의 실시간 장소만 요약한 값. usual: 지난주 같은 요일, 같은 시각의 구 전체 생활인구."""
+    by = {}
     for r in rows():
-        if r["gu"] == "서울 밖":  # 서울대공원, 아차산
-            continue
-        out.setdefault(r["gu"], []).append(r)
-    return sorted(({"gu": g, "places": len(v), "level_avg": round(sum(r["level"] for r in v) / len(v), 2),
-                    "calmest": min(v, key=lambda r: (r["level"], r["couple_index"]))["place_name"],
-                    "busiest": max(v, key=lambda r: (r["level"], r["couple_index"]))["place_name"]}
-                   for g, v in out.items()), key=lambda x: -x["level_avg"])
+        by.setdefault(r["gu"], []).append(r)
+    h = datetime.now(sd.KST).hour if hour is None else hour
+    try:
+        u = usual()
+    except Exception as e:  # 평소 값이 없어도 실시간 요약은 보여 준다
+        print("평소 값 실패:", type(e).__name__)
+        u = None
+    out, rank = [], lambda r: (r["level"], r["couple_index"])
+    for name, _ in sd.GU.values():
+        v = by.get(name, [])
+        out.append({"gu": name,
+                    "now": {"places": len(v), "levels": [sum(r["level"] == i for r in v) for i in (1, 2, 3, 4)],
+                            "calmest": min(v, key=rank)["place_name"], "busiest": max(v, key=rank)["place_name"]} if v else None,
+                    "usual": {"date": u["date"], "hour": h, **u["hours"][h][name], "people_by_hour": [x[name]["people"] for x in u["hours"]]} if u else None})
+    return sorted(out, key=lambda g: -(g["usual"] or {"density": 0})["density"])
 
 
 @app.get("/analyze", summary="장소 분석: 가고 싶은 곳 하나를 입력")

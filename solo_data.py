@@ -131,6 +131,46 @@ def live():
     print(f"새로 받음 {fresh}/121곳, 저장 {len(rows)}곳")
 
 
+# ---------- 자치구 평소 값 ----------
+GU = {"11110": ("종로구", 23.9), "11140": ("중구", 10.1), "11170": ("용산구", 22.2), "11200": ("성동구", 16.7), "11215": ("광진구", 17.6),
+      "11230": ("동대문구", 14.5), "11260": ("중랑구", 18.0), "11290": ("성북구", 24.4), "11305": ("강북구", 23.7), "11320": ("도봉구", 20.7),
+      "11350": ("노원구", 35.5), "11380": ("은평구", 31.4), "11410": ("서대문구", 17.4), "11440": ("마포구", 23.9), "11470": ("양천구", 17.7),
+      "11500": ("강서구", 41.5), "11530": ("구로구", 20.1), "11545": ("금천구", 12.6), "11560": ("영등포구", 24.2), "11590": ("동작구", 16.5),
+      "11620": ("관악구", 30.1), "11650": ("서초구", 47.3), "11680": ("강남구", 38.3), "11710": ("송파구", 33.6), "11740": ("강동구", 24.7)}  # 이름, 면적 km2
+
+
+def usual_rows(rows):
+    """행정동 427곳의 한 시각 생활인구를 자치구 25곳으로 합친다."""
+    acc = defaultdict(lambda: defaultdict(float))
+    for r in rows:
+        g = acc[r["H_DNG_CD"].strip()[:5]]
+        for c, v in r.items():
+            if c[0] in "MF" and c[1:].isdigit() and v != "*":
+                g[c[0]] += float(v)
+                g[int(c[1:]) // 10] += float(v)
+        g["pop"] += float(r["SPOP"])
+    out = {}
+    for code, (name, area) in GU.items():
+        g = acc.get(code)
+        if g:
+            t = sum(g[d] for d in range(8)) or 1
+            out[name] = {"people": round(g["pop"]), "density": round(g["pop"] / area), "female": round(100 * g["F"] / (g["M"] + g["F"] or 1), 1),
+                         "ages": {"0-9" if d == 0 else "70+" if d == 7 else f"{d}0s": round(100 * g[d] / t, 1) for d in range(8)}}
+    return out
+
+
+def usual(key, today):
+    """지난주 같은 요일 24시간. 생활인구는 5일쯤 늦게 나온다."""
+    for weeks in (1, 2):
+        day = (today - timedelta(days=7 * weeks)).strftime("%Y%m%d")
+        base = f"http://openapi.seoul.go.kr:8088/{key}/json/Spop250mLocalResdDong/1/1000/{day}/"
+        with ThreadPoolExecutor(5) as ex:
+            R = list(ex.map(lambda h: get_url(f"{base}{h:02}").get("Spop250mLocalResdDong", {}).get("row", []), range(24)))
+        if all(R):
+            return {"date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "hours": [usual_rows(r) for r in R]}
+    raise LookupError("지난 2주 생활인구가 없습니다")
+
+
 # ---------- 크리스마스 예보 ----------
 def read_zip(path):
     with zipfile.ZipFile(path) as z:
@@ -208,6 +248,9 @@ def test():
     assert abs(sum(r["ages"].values()) - 100) < 0.5 and r["ages"]["20s"] == 15.1 and r["young"] == 32.8 and r["crowd_raw"] == 1.003 and r["next"][0]["level"] == 1
     shop = lambda lv: {"CMRCL_RSB": [{"RSB_MID_CTGR": "한식", "RSB_PAYMENT_LVL": lv}, {"RSB_MID_CTGR": "병원", "RSB_PAYMENT_LVL": "분주한"}]}
     assert solo_meal(shop("한산한"), 1)["solo_meal"] == 100 and solo_meal(shop("분주한"), 4)["solo_meal"] == 0 and solo_meal(None, 1)["solo_meal"] is None
+    dong = {"H_DNG_CD": "11260520     ", "SPOP": "180", "M00": "*", "M20": "30", "M25": "30", "F35": "60", "F70": "60"}
+    u = usual_rows([dong, dong])["중랑구"]  # 공백이 붙은 코드, 가려진 값 *
+    assert u["people"] == 360 and u["density"] == 20 and u["female"] == 66.7 and u["ages"]["20s"] == 33.3 and u["ages"]["70+"] == 33.3
     import tempfile
     global save
     got, real = {}, save

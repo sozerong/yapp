@@ -23,7 +23,7 @@ python3 -m uvicorn api:app --host 0.0.0.0 --port 8000
 |---|---|
 | `/analyze?q=홍대` | 장소 분석: 인구, 성비, 나이대, 혼잡도, 커플 지수, 혼밥 적합도, 12시간 예측, 대안 |
 | `/places?gu=강남구&concept=solo_meal` | 순위. `concept`: calm, solo_meal, female, male, young, twenties, thirties, local, soon_calm |
-| `/gu` | 지역구별 요약 |
+| `/gu` | 자치구 25곳. `now`는 실시간 장소 요약(중랑구는 없음), `usual`은 지난주 같은 요일 같은 시각의 구 전체 인구, 밀도, 성비, 나이대 |
 | `/course?q=명동&stops=3` | 이후 코스 |
 | `/restaurants?q=홍대&max_price=15000` | 식당: 메뉴, 가격, 영업시간, 지하철 거리 |
 | `/events?day=2026-12-25&free=true` | 그날 열리는 행사 |
@@ -40,4 +40,4 @@ python3 -m uvicorn api:app --host 0.0.0.0 --port 8000
 
 ## 출처
 
-서울 열린데이터광장: 실시간 인구(OA-21778), 실시간 상권(OA-22385), 실시간 도시데이터(OA-21285), 문화행사(OA-15486), 관광 음식점(TbVwRestaurants). 행정동 경계는 통계청 SGIS 자료를 가공한 [vuski/admdongkor](https://github.com/vuski/admdongkor)(CC BY 4.0)를 단순화해 사용했습니다.
+서울 열린데이터광장: 실시간 인구(OA-21778), 실시간 상권(OA-22385), 실시간 도시데이터(OA-21285), 문화행사(OA-15486), 생활인구(OA-23016, 서울특별시·KT), 관광 음식점(TbVwRestaurants). 행정동 경계는 통계청 SGIS 자료를 가공한 [vuski/admdongkor](https://github.com/vuski/admdongkor)(CC BY 4.0)를 단순화해 사용했습니다.
