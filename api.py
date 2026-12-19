@@ -1,0 +1,268 @@
+"""솔로 크리스마스 API.  실행: uvicorn api:app --host 0.0.0.0 --port 8000   화면: http://localhost:8000/docs
+
+실시간 값은 서버가 5분마다 스스로 새로 받는다. 프로세스는 1개만 띄운다.
+"""
+import json, re, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from enum import Enum
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
+import solo_data as sd
+
+
+def refresh():
+    while True:
+        try:
+            sd.live()
+        except (Exception, SystemExit) as e:  # 실패해도 서버는 직전 값으로 계속 응답
+            print("실시간 갱신 실패:", type(e).__name__)
+        time.sleep(300)
+
+
+@asynccontextmanager
+async def start(_):
+    threading.Thread(target=refresh, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="솔로 크리스마스 API", lifespan=start)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
+
+
+def load(name, hint):
+    try:
+        return json.loads((sd.HERE / name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise HTTPException(503, hint)
+
+
+def rows():
+    return load("realtime.json", "실시간 값을 받는 중입니다. 10초 뒤 다시 시도하세요")["places"]
+
+
+@app.get("/", include_in_schema=False)
+def page():
+    return FileResponse(sd.HERE / "index.html")
+
+
+@app.get("/raw", summary="realtime.json 전체")
+def raw():
+    return load("realtime.json", "실시간 값을 받는 중입니다. 10초 뒤 다시 시도하세요")
+
+
+def find(q):
+    """이름이 정확히 같은 곳, 없으면 검색어로 시작하고 이름이 짧은 곳부터."""
+    R = rows()
+    hit = [r for r in R if r["place_name"] == q] or sorted(
+        (r for r in R if q.replace(" ", "") in r["place_name"].replace(" ", "")), key=lambda r: (not r["place_name"].startswith(q), len(r["place_name"])))
+    if not hit:
+        raise HTTPException(404, f"'{q}' 은(는) 실시간 121곳에 없습니다. /places?gu= 로 지역구를 검색하세요")
+    return hit[0], [r["place_name"] for r in hit[1:]], R
+
+
+def soon(r):
+    """3시간 안에 혼잡도가 내려가는 첫 시각."""
+    return next((n["time"] for n in r["next"][:3] if n["level"] < r["level"]), None)
+
+
+def busy_from(r):
+    """지금은 괜찮지만 3시간 안에 붐비기 시작하는 시각."""
+    return next((n["time"] for n in r["next"][:3] if n["level"] >= 3), None) if r["level"] <= 2 else None
+
+
+def peak(r):
+    return max([r["level"]] + [n["level"] for n in r["next"][:3]])
+
+
+def comment(r):
+    if busy_from(r):
+        return f"지금은 괜찮지만 {int(busy_from(r)[11:13])}시부터 붐벼요. 일찍 움직이세요."
+    if r["level"] >= 3 and soon(r):
+        return f"지금은 기 빨려요. {int(soon(r)[11:13])}시부터 한산해질 예정이에요."
+    if r["level"] >= 3:
+        return "오늘은 기 빨리는 곳이에요. 근처 다른 곳을 추천해요."
+    if r["couple_index"] >= 35:
+        return "붐비진 않지만 젊은 사람이 많은 편이에요."
+    if (r["solo_meal"] or 0) >= 70:
+        return "한산하고 식당도 여유로워요. 혼밥하기 좋아요."
+    return "혼자 다니기 편한 때예요."
+
+
+def card(r):
+    return {k: r.get(k) for k in ("place_name", "gu", "category", "lat", "lng", "level_name", "people", "couple_index",
+                              "solo_meal", "male", "female", "young", "ages", "time", "estimated")} | {"comment": comment(r), "calm_from": soon(r), "busy_from": busy_from(r)}
+
+
+class Concept(str, Enum):
+    calm = "calm"; solo_meal = "solo_meal"; female = "female"; male = "male"; young = "young"; local = "local"; soon_calm = "soon_calm"; twenties = "twenties"; thirties = "thirties"
+
+
+@app.get("/places", summary="순위 리스트: 서울 전체 또는 지역구, 컨셉별")
+def places(gu: Optional[str] = Query(None, description="예: 강남구. 비우면 서울 전체"),
+           concept: Concept = Query(Concept.calm, description="calm 한산한 / solo_meal 혼밥 / female·male 성비 / young 또래 / local 동네 사람 / soon_calm 곧 한산 / twenties 20대 / thirties 30대"),
+           limit: int = Query(20, ge=1, le=121)):
+    R = [r for r in rows() if not gu or r["gu"].startswith(gu)]
+    if gu and not R:
+        raise HTTPException(404, f"'{gu}' 에는 실시간 장소가 없습니다")
+    c = concept.value
+    if c == "calm":
+        R.sort(key=lambda r: (r["level"], r["couple_index"]))
+    elif c == "soon_calm":
+        R = sorted((r for r in R if soon(r)), key=lambda r: (-r["level"], soon(r)))
+    elif c in ("twenties", "thirties"):
+        a = "20s" if c == "twenties" else "30s"
+        R.sort(key=lambda r: -(r.get("ages") or {}).get(a, 0))
+    else:
+        k = "resident" if c == "local" else c
+        R = sorted((r for r in R if r[k] is not None), key=lambda r: -r[k])
+    return {"count": len(R), "places": [card(r) for r in R[:limit]]}
+
+
+@app.get("/gu", summary="지역구별 혼잡도 요약")
+def gu_summary():
+    out = {}
+    for r in rows():
+        if r["gu"] == "서울 밖":  # 서울대공원, 아차산
+            continue
+        out.setdefault(r["gu"], []).append(r)
+    return sorted(({"gu": g, "places": len(v), "level_avg": round(sum(r["level"] for r in v) / len(v), 2),
+                    "calmest": min(v, key=lambda r: (r["level"], r["couple_index"]))["place_name"],
+                    "busiest": max(v, key=lambda r: (r["level"], r["couple_index"]))["place_name"]}
+                   for g, v in out.items()), key=lambda x: -x["level_avg"])
+
+
+@app.get("/analyze", summary="장소 분석: 가고 싶은 곳 하나를 입력")
+def analyze(q: str = Query(..., description="예: 홍대, 강남역, 잠실")):
+    r, others, R = find(q)
+    near = sorted((x for x in R if peak(x) < peak(r)), key=lambda x: sd.km(r, x))[:3]  # 앞으로 3시간까지 더 한산한 곳
+    alt = [card(x) | {"km": round(sd.km(r, x), 1)} for x in near]
+    return card(r) | {"message": r.get("message"), "resident": r["resident"], "food": r["food"], "forecast_12h": r["next"],
+                      "alternatives": alt, "other_matches": others}
+
+
+def lst(v):
+    return v if isinstance(v, list) else []
+
+
+_traffic = {}
+
+
+@app.get("/traffic", summary="교통: 지하철 도착, 도로, 통제, 날씨 (장소마다 1분 동안 재사용)")
+def traffic(q: str):
+    r, _, _ = find(q)
+    name = r["place_name"]
+    if name in _traffic and time.time() - _traffic[name][0] < 60:  # 공개 주소에서 인증키 호출이 몰리지 않도록
+        return _traffic[name][1]
+    try:
+        d = sd.get("citydata", r, sd.api_key())["CITYDATA"]
+    except Exception as e:
+        raise HTTPException(502, f"서울시 API 응답 실패: {type(e).__name__}")
+    road = (d.get("ROAD_TRAFFIC_STTS") or {}).get("AVG_ROAD_DATA") or {}
+    w = (lst(d.get("WEATHER_STTS")) or [{}])[0]
+    out = {"place_name": name,
+            "subway": [{"station": s["SUB_STN_NM"], "line": s["SUB_STN_LINE"],
+                        "arrivals": [{"to": a.get("SUB_ROUTE_NM"), "message": a.get("SUB_ARMG1")} for a in lst(s.get("SUB_DETAIL"))]}
+                       for s in lst(d.get("SUB_STTS"))],
+            "road": {"status": road.get("ROAD_TRAFFIC_IDX"), "speed_kmh": road.get("ROAD_TRAFFIC_SPD"), "message": road.get("ROAD_MSG")},
+            "controls": [{"info": a.get("ACDNT_INFO"), "until": a.get("EXP_CLR_DT")} for a in lst(d.get("ACDNT_CNTRL_STTS"))],
+            "bus_stops": len(lst(d.get("BUS_STN_STTS"))),
+            "weather": {"temp": w.get("TEMP"), "rain": w.get("PRECPT_TYPE"), "message": w.get("PCP_MSG")}}
+    _traffic[name] = (time.time(), out)
+    return out
+
+
+_cache, _lock = {}, threading.Lock()
+
+
+def daily(service):
+    """문화행사, 식당처럼 하루 한 번 바뀌는 목록은 전체를 받아 둔다."""
+    today = datetime.now(sd.KST).date().isoformat()
+    with _lock:
+        if _cache.get(service, ("",))[0] != today:
+            key = sd.api_key()
+            page = lambda i: sd.get_url(f"http://openapi.seoul.go.kr:8088/{key}/json/{service}/{i}/{i + 999}/")[service]
+            first = page(1)
+            with ThreadPoolExecutor(4) as ex:
+                rest = list(ex.map(page, range(1001, int(first["list_total_count"]) + 1, 1000)))
+            _cache[service] = (today, [r for p in [first, *rest] for r in p["row"]])
+        return _cache[service][1]
+
+
+def all_events():
+    """날짜 조건 조회는 기간이 긴 전시가 빠져 쓰지 않는다."""
+    return [{"title": e["TITLE"], "type": e["CODENAME"], "gu": e["GUNAME"], "place": e["PLACE"], "time": e["PRO_TIME"],
+             "start": e["STRTDATE"][:10], "end": e["END_DATE"][:10], "free": e["IS_FREE"] == "무료", "url": e["HMPG_ADDR"],
+             "image": e["MAIN_IMG"]} for e in daily("culturalEventInfo")]
+
+
+def menu_price(menu):
+    """메뉴 글에서 3,000원 이상 중 가장 싼 값. 숫자가 없으면 None."""
+    won = [int(x.replace(",", "")) for x in re.findall(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])", menu or "")]
+    return min((x for x in won if 3000 <= x <= 300000), default=None)
+
+
+@app.get("/restaurants", summary="식당: 메뉴, 가격, 영업시간, 지하철 거리")
+def restaurants(q: Optional[str] = Query(None, description="장소 이름. 예: 홍대, 성수"), gu: Optional[str] = None,
+                max_price: Optional[int] = Query(None, description="가장 싼 메뉴가 이 값 이하인 곳만. 혼밥은 15000 추천"), limit: int = Query(20, ge=1, le=100)):
+    try:
+        R = daily("TbVwRestaurants")
+    except Exception as e:
+        raise HTTPException(502, f"서울시 API 응답 실패: {type(e).__name__}")
+    word = ""
+    if q:
+        place, _, _ = find(q)
+        gu, word = place["gu"], q.strip().removesuffix("역")
+    out = []
+    for r in R:
+        addr = re.sub(r"^\d{5}\s*", "", (r["NEW_ADDRESS"] or r["ADDRESS"] or "").strip())
+        if r["LANG_CODE_ID"] != "ko" or (gu and not re.search(re.escape(gu), addr)):
+            continue
+        price, sub = menu_price(r["FD_REPRSNT_MENU"]), (r["SUBWAY_INFO"] or "").strip()
+        if max_price and (price is None or price > max_price):
+            continue
+        out.append({"name": r["POST_SJ"].strip(), "address": addr, "hours": (r["CMMN_USE_TIME"] or "").strip(), "subway": sub,
+                    "menu": " / ".join((r["FD_REPRSNT_MENU"] or "").split("\n")).replace("\r", "").strip(" /\t"), "price_from": price,
+                    "url": r["POST_URL"], "near": bool(word) and (word in sub or word in addr)})
+    out.sort(key=lambda r: (not r["near"], r["price_from"] is None, r["price_from"] or 0))
+    return {"count": len(out), "gu": gu, "near_count": sum(r["near"] for r in out), "restaurants": out[:limit]}
+
+
+@app.get("/events", summary="문화생활: 그날 열리는 행사")
+def events(day: date = Query(date(2026, 12, 24)), gu: Optional[str] = None, free: bool = False, limit: int = Query(20, ge=1, le=200)):
+    try:
+        E = all_events()
+    except Exception as e:
+        raise HTTPException(502, f"서울시 API 응답 실패: {type(e).__name__}")
+    d = day.isoformat()
+    hit = [e for e in E if e["start"] <= d <= e["end"] and (not gu or (e["gu"] or "").startswith(gu)) and (e["free"] or not free)]
+    hit.sort(key=lambda e: (e["end"] > e["start"][:4] + "-12-31", e["start"] != d, e["end"]))  # 그날 행사 먼저, 상설은 뒤로
+    return {"count": len(hit), "events": hit[:limit]}
+
+
+@app.get("/course", summary="이후 코스: 2시간 간격으로 가까운 한산한 곳")
+def course(q: str, stops: int = Query(2, ge=1, le=4)):
+    here, _, R = find(q)
+    out, used, now = [], {here["place_name"]}, here
+    for i in range(1, stops + 1):
+        j = min(i * 2, len(here["next"])) - 1  # 2시간 뒤, 4시간 뒤 예측을 사용
+        c = [r for r in R if r["place_name"] not in used and 0.4 <= sd.km(now, r) <= 4 and len(r["next"]) > j and r["category"] != "인구밀집지역"]  # 환승역은 놀 곳이 아니라 제외
+        if not c:
+            break
+        n = min(c, key=lambda r: (r["next"][j]["level"], sd.km(now, r)))
+        out.append({"time": n["next"][j]["time"], "place_name": n["place_name"], "gu": n["gu"], "category": n["category"],
+                    "lat": n["lat"], "lng": n["lng"], "expected_level": n["next"][j]["level"], "km_from_prev": round(sd.km(now, n), 1)})
+        used.add(n["place_name"]); now = n
+    return {"from": here["place_name"], "stops": out}
+
+
+@app.get("/forecast", summary="크리스마스 예보 (작년 생활인구 기준)")
+def forecast(day: str = Query("24", pattern="^(24|25)$"), hour: int = Query(19, ge=0, le=23), gu: Optional[str] = None, limit: int = Query(20, ge=1, le=121)):
+    d = load("forecast.json", "forecast.json 이 없습니다. 작년 12월 생활인구 파일로 만들어야 합니다")
+    R = [r for r in d["rows"] if r["date"] == day and r["hour"] == hour and (not gu or r["gu"].startswith(gu))]
+    return {"source_year": d["source"], "count": len(R), "places": sorted(R, key=lambda r: r["couple_index"])[:limit]}

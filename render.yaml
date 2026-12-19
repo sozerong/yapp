@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: solo-christmas
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /docs
+    envVars:
+      - key: SEOUL_API_KEY
+        sync: false
