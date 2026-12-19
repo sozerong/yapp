@@ -305,6 +305,10 @@ Hour = Query(17, ge=0, le=23, description="화면은 8·11·14·17·20·23시를
 
 class Purpose(str, Enum):
     meal = "meal"; walk = "walk"; cafe = "cafe"; meet = "meet"
+    food = "food"; activity = "activity"; culture = "culture"; meet_fast = "meet_fast"; meet_slow = "meet_slow"; any = "any"  # 앱(Team1-MVP)의 값
+
+
+APP_PURPOSE = {"food": "meal", "activity": "walk", "any": "walk", "culture": "cafe", "meet_fast": "meet", "meet_slow": "meet"}
 
 
 class Tolerance(str, Enum):
@@ -334,11 +338,11 @@ def world(d):
 
 @app.get("/judge", summary="가도 되나? 장소 한 곳의 판정과 결과 화면 전체")
 def judge(q: str = Query(..., description="장소. 예: 성수, 홍대 관광특구"), day: date = Day, hour: int = Hour,
-          purpose: Purpose = Query(Purpose.walk, description="meal 혼밥 / walk 구경·산책 / cafe 카페·전시 / meet 인연"),
+          purpose: Purpose = Query(Purpose.walk, description="meal·food 혼밥 / walk·activity·any 구경·산책 / cafe·culture 카페·전시 / meet·meet_fast·meet_slow 인연"),
           tolerance: Tolerance = Query(Tolerance.some, description="any 상관없어요 / some 적당히만 / none 한 쌍도 보기 싫어요"),
           age: Age = Age.a20, sex: Sex = Sex.N):
     w, (r, others, _) = world(day), find(q)
-    return engine.judge(w, r["place_name"], day, hour, purpose.value, tolerance.value, age.value, sex.value) | {"other_matches": others}
+    return engine.judge(w, r["place_name"], day, hour, APP_PURPOSE.get(purpose.value, purpose.value), tolerance.value, age.value, sex.value) | {"other_matches": others}
 
 
 @app.get("/ranking", summary="순위 칩 6개")
