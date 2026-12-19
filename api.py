@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
+import engine
 import solo_data as sd
 
 
@@ -42,8 +43,25 @@ def load(name, hint):
         raise HTTPException(503, hint)
 
 
+_now = {}
+
+
+def now():
+    """실시간 값과 계산 결과 한 벌. realtime.json 이 바뀔 때만 다시 만든다."""
+    f = sd.HERE / "realtime.json"
+    t = f.stat().st_mtime if f.exists() else 0
+    if _now.get("t") != t:
+        d = load("realtime.json", "실시간 값을 받는 중입니다. 10초 뒤 다시 시도하세요")
+        w, n = engine.World(d["places"]), datetime.now(sd.KST)
+        live = w.at(n.date(), n.hour).items
+        for r in d["places"]:  # 커플 지수는 어느 주소에서나 PRD 7.2 커플 밀도 한 가지로 통일
+            r["couple_index"], r["comfort"] = live[r["place_name"]]["couple_density"], live[r["place_name"]]["comfort"]
+        _now.update(t=t, raw=d, world=w)
+    return _now
+
+
 def rows():
-    return load("realtime.json", "실시간 값을 받는 중입니다. 10초 뒤 다시 시도하세요")["places"]
+    return now()["raw"]["places"]
 
 
 @app.get("/", include_in_schema=False)
@@ -53,7 +71,7 @@ def page():
 
 @app.get("/raw", summary="realtime.json 전체")
 def raw():
-    return load("realtime.json", "실시간 값을 받는 중입니다. 10초 뒤 다시 시도하세요")
+    return now()["raw"]
 
 
 def find(q):
@@ -87,7 +105,7 @@ def comment(r):
         return f"지금은 기 빨려요. {int(soon(r)[11:13])}시부터 한산해질 예정이에요."
     if r["level"] >= 3:
         return "오늘은 기 빨리는 곳이에요. 근처 다른 곳을 추천해요."
-    if r["couple_index"] >= 35:
+    if r["couple_index"] >= 50:
         return "붐비진 않지만 젊은 사람이 많은 편이에요."
     if (r["solo_meal"] or 0) >= 70:
         return "한산하고 식당도 여유로워요. 혼밥하기 좋아요."
@@ -96,7 +114,7 @@ def comment(r):
 
 def card(r):
     return {k: r.get(k) for k in ("place_name", "gu", "category", "lat", "lng", "level_name", "people", "couple_index",
-                              "solo_meal", "male", "female", "young", "ages", "time", "estimated")} | {"comment": comment(r), "calm_from": soon(r), "busy_from": busy_from(r)}
+                              "solo_meal", "comfort", "male", "female", "young", "ages", "time", "estimated")} | {"comment": comment(r), "calm_from": soon(r), "busy_from": busy_from(r)}
 
 
 class Concept(str, Enum):
@@ -278,8 +296,62 @@ def course(q: str, stops: int = Query(2, ge=1, le=4)):
     return {"from": here["place_name"], "stops": out}
 
 
-@app.get("/forecast", summary="크리스마스 예보 (작년 생활인구 기준)")
-def forecast(day: str = Query("24", pattern="^(24|25)$"), hour: int = Query(19, ge=0, le=23), gu: Optional[str] = None, limit: int = Query(20, ge=1, le=121)):
-    d = load("forecast.json", "forecast.json 이 없습니다. 작년 12월 생활인구 파일로 만들어야 합니다")
-    R = [r for r in d["rows"] if r["date"] == day and r["hour"] == hour and (not gu or r["gu"].startswith(gu))]
-    return {"source_year": d["source"], "count": len(R), "places": sorted(R, key=lambda r: r["couple_index"])[:limit]}
+# ---------- 날짜를 고르는 화면: 판정, 순위, 추천, 지도 ----------
+XMAS = date(2026, 12, 25)
+Day = Query(XMAS, alias="date", description="오늘 ~ 2027-01-31")
+Hour = Query(17, ge=0, le=23, description="화면은 8·11·14·17·20·23시를 사용")
+
+
+class Purpose(str, Enum):
+    meal = "meal"; walk = "walk"; cafe = "cafe"; meet = "meet"
+
+
+class Tolerance(str, Enum):
+    any = "any"; some = "some"; none = "none"
+
+
+class Age(str, Enum):
+    a10 = "10"; a20 = "20"; a30 = "30"; a40 = "40"; a50 = "50"; a60 = "60"
+
+
+class Sex(str, Enum):
+    M = "M"; F = "F"; N = "N"
+
+
+class Tag(str, Enum):
+    exhibition = "exhibition"; movie = "movie"; cafe = "cafe"; walk = "walk"; shopping = "shopping"; food = "food"
+
+
+Chip = Enum("Chip", {k: k for k in engine.CHIPS}, type=str)
+
+
+def world(d):
+    if not datetime.now(sd.KST).date() <= d <= engine.LAST:
+        raise HTTPException(422, f"date 는 오늘부터 {engine.LAST} 까지입니다")
+    return now()["world"]
+
+
+@app.get("/judge", summary="가도 되나? 장소 한 곳의 판정과 결과 화면 전체")
+def judge(q: str = Query(..., description="장소. 예: 성수, 홍대 관광특구"), day: date = Day, hour: int = Hour,
+          purpose: Purpose = Query(Purpose.walk, description="meal 혼밥 / walk 구경·산책 / cafe 카페·전시 / meet 인연"),
+          tolerance: Tolerance = Query(Tolerance.some, description="any 상관없어요 / some 적당히만 / none 한 쌍도 보기 싫어요"),
+          age: Age = Age.a20, sex: Sex = Sex.N):
+    w, (r, others, _) = world(day), find(q)
+    return engine.judge(w, r["place_name"], day, hour, purpose.value, tolerance.value, age.value, sex.value) | {"other_matches": others}
+
+
+@app.get("/ranking", summary="순위 칩 6개")
+def ranking(chip: Chip = Query(Chip.shelter, description=" / ".join(f"{k} {v}" for k, v in engine.CHIPS.items())), day: date = Day, hour: int = Hour,
+            sex: Sex = Query(Sex.N, description="사용자 성별. meet, kyobo 의 이성 비율에 사용"), limit: int = Query(10, ge=1, le=121)):
+    return engine.ranking(world(day), chip.value, day, hour, sex.value, limit)
+
+
+@app.get("/recommend", summary="추천 장소 카드 1곳")
+def recommend(day: date = Day, hour: int = Hour, age: Age = Age.a20, interest: list[Tag] = Query([], description="여러 개 가능. interest=walk&interest=cafe")):
+    return engine.recommend(world(day), day, hour, age.value, [t.value for t in interest])
+
+
+@app.get("/map", summary="지도: 그 날짜·시각의 121곳 혼잡도, 커플 밀도, 쾌적 점수")
+def day_map(day: date = Day, hour: int = Hour):
+    return {"date": f"{day}", "hour": hour, "places": [engine.brief(x) | {"male": round(100 - x["female"], 1), "female": x["female"], "young": x["young"]}
+                                                      for x in world(day).at(day, hour).items.values()]}

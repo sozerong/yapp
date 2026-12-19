@@ -21,6 +21,10 @@ python3 -m uvicorn api:app --host 0.0.0.0 --port 8000
 
 | 주소 | 내용 |
 |---|---|
+| `/judge?q=성수&date=2026-12-25&hour=17&purpose=walk&tolerance=some&age=20&sex=M` | 결과 화면 전체: 판정 4단계, 커플 밀도, 혼잡도, 시간대별 흐름, 또래·이성, 혼밥, 대신 여기, 이후 코스, 블록 순서 |
+| `/ranking?chip=shelter&date=2026-12-25&hour=17` | 순위. `chip`: shelter 솔로 대피소, calm 기 안 빨리는 곳, meet 인연 명당, solo_meal 혼밥 눈치 제로, hidden 의외로 한산한 명소, kyobo 오늘의 교보문고 |
+| `/recommend?date=2026-12-25&hour=17&age=20&interest=walk&interest=cafe` | 추천 장소 카드 1곳. `interest`: exhibition, movie, cafe, walk, shopping, food |
+| `/map?date=2026-12-25&hour=17` | 그 날짜·시각의 121곳 혼잡도, 커플 밀도, 쾌적 점수 |
 | `/analyze?q=홍대` | 장소 분석: 인구, 성비, 나이대, 혼잡도, 커플 지수, 혼밥 적합도, 12시간 예측, 대안 |
 | `/places?gu=강남구&concept=solo_meal` | 순위. `concept`: calm, solo_meal, female, male, young, twenties, thirties, local, soon_calm |
 | `/gu` | 자치구 25곳의 실시간 장소 요약. 중랑구는 실시간 장소가 없음 |
@@ -29,15 +33,22 @@ python3 -m uvicorn api:app --host 0.0.0.0 --port 8000
 | `/restaurants?q=홍대&max_price=15000` | 식당: 메뉴, 가격, 영업시간, 지하철 거리 |
 | `/events?day=2026-12-25&free=true` | 그날 열리는 행사 |
 | `/traffic?q=잠실` | 지하철 도착, 도로, 통제, 날씨 |
-| `/forecast?day=24&hour=19` | 크리스마스 예보. `forecast.json`이 있을 때만 응답 |
 | `/raw` | 121곳 전체 값 |
 
 `solo_meal`은 상권 값이 없는 약 40곳에서 `null`입니다.
 
 ## 계산
 
-- 커플 지수 = 혼잡 단계(1~4) × (20·30대 비율 ÷ 32.7%) ÷ 7.2 × 100. 커플 수를 센 값이 아니라 커플이 많을 가능성을 추정한 값입니다.
+- 커플 밀도(`couple_density`, `couple_index`) = 조건 점수 × (0.4 + 0.2 × 혼잡 단계). 조건 점수는 20·30대 비중 30, 데이트 명소 25, 데이트 업종 결제 20, 방문객 15, 성비 균형 10의 가중 평균이며 값이 없는 항목은 빼고 계산합니다. 커플 수를 센 값이 아닙니다.
+- 솔로 쾌적 = 100 − (w × 커플 밀도 + (1 − w) × 혼잡 점수). w는 any 0.2, some 0.6, none 0.8
+- 데이트 명소 목록은 `spots.json`에 `{"성수카페거리": 1, "서촌": 0.5}` 형식으로 넣으면 반영됩니다. 지금은 이 항목이 빠져 있습니다.
 - 혼밥 적합도 = (8 − 식당 업종 결제 단계 평균 − 혼잡 단계) ÷ 6 × 100
+
+## 날짜별 추정
+
+`history.py`가 2023~2025년 12월 생활인구로 `dates.json`을 만듭니다. 24일과 31일은 평일이었던 해(2024, 2025)를 같은 요일과, 25일은 세 해를 일요일과 비교한 배율을 최근 4주 평균에 곱합니다. 한 해를 빼고 나머지로 맞혀 본 평균 오차는 24일 3.0%, 25일 4.4%, 31일 4.6%이고, 배율 없이 평소 값을 쓰면 5.6%, 6.6%, 9.9%입니다. 동 단위 총인구 기준(8~23시)이며 장소별 혼잡 단계의 정확도는 아닙니다.
+
+응답의 `kind`는 실측(서울시 현재 값), 예측(서울시 12시간 예측), 추정(위 계산)입니다.
 
 ## 출처
 

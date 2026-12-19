@@ -1,13 +1,12 @@
 """솔로 크리스마스 데이터 생성기. 표준 라이브러리만 사용.
 
 python solo_data.py live                 -> realtime.json  (121곳 실시간, 5분마다 실행)
-python solo_data.py forecast 202512.zip  -> forecast.json  (작년 크리스마스 기반 예보)
 python solo_data.py weekday               -> weekday.json   (최근 4주 요일별 추정치)
 python solo_data.py test                 -> 계산 검사
 
 키는 같은 폴더의 .env 에 SEOUL_API_KEY=... 로 둔다. 커밋하지 않는다.
 """
-import csv, io, json, math, os, statistics, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import csv, json, math, os, sys, time, urllib.error, urllib.parse, urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -16,7 +15,6 @@ from pathlib import Path
 HERE = Path(__file__).parent
 KST = timezone(timedelta(hours=9))  # 서버가 어느 나라에 있어도 한국 시각으로 기록
 LEVEL = {"여유": 1, "보통": 2, "약간 붐빔": 3, "붐빔": 4}
-AGES = ["20", "25", "30", "35"]
 PAY = {"한산한": 1, "보통": 2, "바쁜": 3, "분주한": 4}
 FOOD = {"한식", "일식/중식/양식", "제과/커피/패스트푸드", "기타요식"}
 SEOUL_YOUNG = 0.327  # 서울 20~39세 비중, 2026-07-31 19시 생활인구
@@ -67,9 +65,10 @@ def solo_meal(shop, level):
     """혼밥 적합도 0~100. 식당 결제 수준과 혼잡도(각 4단계)를 같은 비중으로 본다. 상권 값이 없는 곳은 None."""
     food = [c for c in (shop or {}).get("CMRCL_RSB") or [] if c["RSB_MID_CTGR"] in FOOD and c["RSB_PAYMENT_LVL"] in PAY]
     if not food:
-        return {"solo_meal": None, "food": []}
+        return {"solo_meal": None, "food": [], "pay": {}}
     busy = sum(PAY[c["RSB_PAYMENT_LVL"]] for c in food) / len(food)
-    return {"solo_meal": round(100 * (8 - busy - level) / 6),
+    pay = {c["RSB_MID_CTGR"]: [int(c["RSB_SH_PAYMENT_CNT"] or 0), (int(c["RSB_SH_PAYMENT_AMT_MIN"] or 0) + int(c["RSB_SH_PAYMENT_AMT_MAX"] or 0)) // 2] for c in shop["CMRCL_RSB"]}
+    return {"solo_meal": round(100 * (8 - busy - level) / 6), "pay": pay,
             "food": [{"type": c["RSB_MID_CTGR"], "busy": c["RSB_PAYMENT_LVL"]} for c in food]}
 
 
@@ -187,70 +186,6 @@ def weekday(weeks=4):
     print(f"weekday.json 저장: {last - timedelta(days=7 * weeks - 1)} ~ {last}")
 
 
-# ---------- 크리스마스 예보 ----------
-def read_zip(path):
-    with zipfile.ZipFile(path) as z:
-        for name in z.namelist():
-            if not name.lower().endswith((".csv", ".txt")):
-                continue
-            raw = z.open(name)
-            head = raw.read(4096); raw.close()
-            try:
-                head.decode("utf-8-sig"); enc = "utf-8-sig"
-            except UnicodeDecodeError as e:
-                enc = "utf-8-sig" if e.start > len(head) - 4 else "cp949"
-            yield from csv.DictReader(io.TextIOWrapper(z.open(name), encoding=enc, newline=""))
-
-
-def forecast(path):
-    need = ["YMD", "TT", "H_DNG_CD", "SPOP"] + [s + a for s in "MF" for a in AGES]
-    pop, seoul = {}, defaultdict(lambda: [0.0, 0.0])
-    codes = {p["dong_code"] for p in places() if p["dong_code"]}
-    for r in read_zip(path):
-        if not all(c in r for c in need):
-            sys.exit(f"컬럼이 예상과 다릅니다. 파일 컬럼: {list(r)}")
-        num = lambda c: float(r[c]) if r[c] not in ("", "*", None) else 0.0
-        d, h, code = r["YMD"].strip(), int(r["TT"]), r["H_DNG_CD"].strip()[:8]
-        m, f, t = sum(num("M" + a) for a in AGES), sum(num("F" + a) for a in AGES), num("SPOP")
-        a = [num(x + y) + num(x + z) for y, z in (("20", "25"), ("30", "35")) for x in "MF"]  # 남20 여20 남30 여30
-        seoul[d, h][0] += m + f; seoul[d, h][1] += t
-        if code in codes:
-            pop[code, d, h] = (m, f, t, a)
-    days = sorted({d for _, d, _ in pop})
-    eve = next((d for d in days if d.endswith("1224")), None) or sys.exit("12월 24일이 없는 파일입니다")
-    wd = lambda d: date(int(d[:4]), int(d[4:6]), int(d[6:])).weekday()
-    skip = {eve[:4] + x for x in ("1224", "1225", "1231")}
-    rows = []
-    for p in places():
-        for d, label in ((eve, "24"), (eve[:4] + "1225", "25")):
-            base_days = [x for x in days if x not in skip and wd(x) == wd(d)]
-            for h in range(24):
-                now = pop.get((p["dong_code"], d, h))
-                base = [sum(pop[p["dong_code"], x, h][:2]) for x in base_days if (p["dong_code"], x, h) in pop]
-                if not now or not now[2] or not base or not statistics.median(base):
-                    continue
-                m, f, t, (m20, f20, m30, f30) = now
-                ratio = (m + f) / statistics.median(base)
-                lq = (m + f) / t / (seoul[d, h][0] / seoul[d, h][1])
-                rows.append({"place_name": p["place_name"], "gu": p["gu"], "category": p["category"],
-                             "lat": p["lat"], "lng": p["lng"], "date": label, "hour": h,
-                             "people": round(t), "young": round(m + f), "female": round(100 * f / (m + f), 1),
-                             "female_20s": round(100 * f20 / (m20 + f20), 1) if m20 + f20 else None,
-                             "female_30s": round(100 * f30 / (m30 + f30), 1) if m30 + f30 else None,
-                             "ratio": round(ratio, 2), "lq": round(lq, 2), "raw": ratio * lq})
-    lo, hi = min(r["raw"] for r in rows), max(r["raw"] for r in rows)
-    for r in rows:
-        r["couple_index"] = round(100 * (r.pop("raw") - lo) / (hi - lo)) if hi > lo else 0
-    slot = defaultdict(list)
-    for r in rows:
-        slot[r["date"], r["hour"]].append(r)
-    for rs in slot.values():
-        for r in rs:
-            r["alternatives"] = alternatives(r, rs, "couple_index")
-    save("forecast.json", {"source": eve[:4], "rows": rows})
-    print(f"{len(rows)}행 저장, 기준 연도 {eve[:4]}")
-
-
 def test():
     p = places()
     assert len(p) == 121 and all(len(x["dong_code"]) in (0, 8) for x in p)
@@ -262,37 +197,18 @@ def test():
               "FCST_PPLTN": [{"FCST_TIME": "2026-12-19 12:00", "FCST_CONGEST_LVL": "여유", "FCST_PPLTN_MIN": "22000", "FCST_PPLTN_MAX": "24000"}]}
     r = parse_live(p[0], sample)
     assert abs(sum(r["ages"].values()) - 100) < 0.5 and r["ages"]["20s"] == 15.1 and r["young"] == 32.8 and r["crowd_raw"] == 1.003 and r["next"][0]["level"] == 1
-    shop = lambda lv: {"CMRCL_RSB": [{"RSB_MID_CTGR": "한식", "RSB_PAYMENT_LVL": lv}, {"RSB_MID_CTGR": "병원", "RSB_PAYMENT_LVL": "분주한"}]}
+    shop = lambda lv: {"CMRCL_RSB": [{"RSB_MID_CTGR": t, "RSB_PAYMENT_LVL": v, "RSB_SH_PAYMENT_CNT": "3", "RSB_SH_PAYMENT_AMT_MIN": "10", "RSB_SH_PAYMENT_AMT_MAX": "20"}
+                                     for t, v in (("한식", lv), ("병원", "분주한"))]}
     assert solo_meal(shop("한산한"), 1)["solo_meal"] == 100 and solo_meal(shop("분주한"), 4)["solo_meal"] == 0 and solo_meal(None, 1)["solo_meal"] is None
     dong = {"H_DNG_CD": "11260520     ", "SPOP": "180", "M00": "*", "M20": "30", "M25": "30", "F35": "60", "F70": "60"}
     u = gu_stats([dong, dong], 2)["중랑구"]  # 공백이 붙은 코드, 가려진 값 *, 2일 평균
     assert u["people"] == 180 and u["male"] == 33.3 and u["female"] == 66.7 and u["ages"]["20s"] == 33.3 and u["ages"]["70+"] == 33.3
-    import tempfile
-    global save
-    got, real = {}, save
-    save = lambda n, d: got.update(d)
-    hong = next(x for x in p if x["place_name"] == "홍대 관광특구")["dong_code"]
-    cols = ["YMD", "TT", "H_DNG_CD", "SPOP"] + [s + a for s in "MF" for a in AGES]
-    with tempfile.TemporaryDirectory() as t:
-        z = Path(t) / "x.zip"
-        out = io.StringIO(); w = csv.writer(out); w.writerow(cols)
-        for day in range(1, 32):
-            for code in {x["dong_code"] for x in p if x["dong_code"]}:
-                v = 20 if code == hong and day in (24, 25) else 10  # 홍대만 크리스마스에 2배
-                w.writerow([f"202512{day:02}", "19", code + "     ", 200] + [v] * 8)
-        with zipfile.ZipFile(z, "w") as f:
-            f.writestr("a.csv", out.getvalue())
-        forecast(z)
-    save = real
-    h = next(r for r in got["rows"] if r["place_name"] == "홍대 관광특구" and r["date"] == "24")
-    assert h["ratio"] == 2.0 and h["couple_index"] == 100 and h["female"] == h["female_20s"] == h["female_30s"] == 50.0 and len(h["alternatives"]) == 3
     print("검사 통과")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:] or [""]
     if a[0] == "live": live()
-    elif a[0] == "forecast" and len(a) == 2: forecast(a[1])
     elif a[0] == "weekday": weekday()
     elif a[0] == "test": test()
     else: sys.exit(__doc__)
