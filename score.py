@@ -9,6 +9,8 @@ EASY_FOOD = ("한식", "기타요식", "제과/커피/패스트푸드", "편의�
 def spread(vals):
     """최소~최대를 0~1로 바꾸는 함수"""
     v = [x for x in vals if x is not None]
+    if not v:
+        return lambda x: None  # 상권 API가 멈추면 그 항목만 뺀다
     lo, hi = min(v), max(v)
     return lambda x: None if x is None else min(1, max(0, (x - lo) / ((hi - lo) or 1)))
 
@@ -80,6 +82,7 @@ def test():
     assert meet(57.1, 54.7, "M") == 31.2 and solo_meal({"한식": [65, 50], "일식/중식/양식": [35, 50]})["grade"] == "어려움"  # PRD 5.4.4, 5.2.7 경우 C
     rows = [{"place_name": "a", "young": 50, "visitor": 80, "female": 50, "date_pay": None}, {"place_name": "b", "young": 20, "visitor": 30, "female": 60, "date_pay": 10}]
     assert couple_base(rows, {}) == [100, 0] and couple_base(rows, {"b": 1})[0] < 100
+    assert 0 <= couple_base([{**r, "date_pay": None} for r in rows], {"b": 1})[1] <= 100  # 결제 값이 하나도 없을 때
     print("계산식 검사 통과")
 
 

@@ -2,6 +2,7 @@
 
 값의 종류: 실측(서울시 현재 값) / 예측(서울시 12시간 예측) / 추정(dates.json 으로 우리가 계산)
 """
+import csv
 import json
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -15,6 +16,7 @@ AGE = {"10": 1, "20": 2, "30": 3, "40": 4, "50": 5, "60": 6}
 LAST = date(2027, 1, 31)
 SOUTH = {"강남구", "강동구", "강서구", "관악구", "구로구", "금천구", "동작구", "서초구", "송파구", "양천구", "영등포구"}
 TAGS = {"공원": ["walk"], "고궁·문화유산": ["walk", "exhibition"], "발달상권": ["shopping", "food", "cafe"], "관광특구": ["shopping", "food", "cafe"], "인구밀집지역": []}
+THEME = {"트렌디한 핫플 & 거리": ["shopping", "food", "cafe"], "한강·공원·야경": ["walk"], "고궁·한옥·감성 산책": ["walk"], "전시·공연·실내 복합": ["exhibition"]}
 KYOBO = [("광화문점", "광화문·덕수궁", 9.5, 22), ("합정점", "합정역", 10.5, 22), ("천호점", "천호역", 11, 21.5), ("목동점", "오목교역·목동운동장", 10.5, 21.5),
          ("가든파이브점", "장지역", 10.5, 21), ("잠실점", "잠실역", 9.5, 22), ("건대스타시티점", "건대입구역", 10, 22), ("동대문점", "DDP(동대문디자인플라자)", 10.5, 21.5),
          ("수유점", "수유역", 10.5, 21.5), ("영등포점", "영등포 타임스퀘어", 10.5, 22), ("여행서점(ODYSSEY:K)", "광화문광장", 10.5, 18), ("강남점", "신논현역·논현역", 9.5, 22),
@@ -28,9 +30,12 @@ def book():
 
 @lru_cache(1)
 def spots():
-    """데이트 명소 표. spots.json 을 넣으면 명소 항목(25점)이 켜진다. 예: {"성수카페거리": 1, "서촌": 0.5}"""
-    f = sd.HERE / "spots.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    """데이트 명소 {장소: (점수, 활동 태그)}. 사람이 지정한 표이며 weight 열을 넣으면 0.5 처럼 낮출 수 있다."""
+    with open(sd.HERE / "seoul_date_places_30.csv", encoding="utf-8-sig") as f:
+        out = {r["place_name"]: (float(r.get("weight") or 1), THEME[r["date_theme"]]) for r in csv.DictReader(f)}
+    wrong = set(out) - {p["place_name"] for p in sd.places()}
+    assert not wrong, f"121곳에 없는 이름: {wrong}"
+    return out
 
 
 def past(r, d, h):
@@ -76,8 +81,21 @@ def calibrate(rows):
         t2 = T.get(2) or (low[2] * 0.95 if low[2] else max(top[2] * 1.02, half * g[2]))
         t3 = T.get(3) or (low[3] * 0.95 if low[3] else max(top[3] * 1.02, t2 * g[3]))
         t4 = T.get(4) or (low[4] * 0.95 if low[4] else max(top[4] * 1.02, t3 * g[4]))
-        cal[n]["T"] = [t2, t3, t4]
+        T, (p0, l0) = {2: t2, 3: t3, 4: t4}, ps[0]
+        if l0 >= 2:  # 서울시 예측은 같은 인구를 실측보다 낮은 단계로 주기도 한다(명동). 그때는 실측을 따른다
+            T[l0] = min(T[l0], p0 * 0.95)
+            for L in range(l0 - 1, 1, -1):
+                T[L] = min(T[L], T[L + 1] / g[L + 1])
+        cal[n]["T"] = [round(t) for t in T.values()]
+    for r in rows:
+        cal[r["place_name"]].update(pay=r.get("pay") or {}, resident=r["resident"], time=r["time"])
     return cal
+
+
+@lru_cache(1)
+def calib():
+    """추정에 쓰는 장소별 기준. 실시간 값이 바뀌어도 크리스마스 추정이 흔들리지 않게 한 시점으로 고정해 둔다."""
+    return json.loads((sd.HERE / "calib.json").read_text(encoding="utf-8"))
 
 
 class Day:
@@ -102,14 +120,15 @@ class Day:
                 f = next((n for n in r["next"] if n["time"] == stamp), None)
                 if f:
                     x.update(people=f["people"], level=f["level"], kind="예측")
+            src = c if x["kind"] == "추정" else r
             if x["kind"] != "추정":
                 x.update(female=r["female"], ages=list(r["ages"].values()), share_kind="실측", surge=None)
             x.update(level_name=("여유", "보통", "약간 붐빔", "붐빔")[x["level"] - 1], young=round(x["ages"][2] + x["ages"][3], 1),
-                     visitor=round(100 - r["resident"], 1), pay=r.get("pay") or {}, share_time=r["time"])
+                     visitor=round(100 - src["resident"], 1), pay=src.get("pay") or {}, share_time=src["time"])
             x["date_pay"] = sc.date_pay(x["pay"])
             self.items[r["place_name"]] = x
         L = list(self.items.values())
-        for x, b in zip(L, sc.couple_base(L, spots())):
+        for x, b in zip(L, sc.couple_base(L, {n: w for n, (w, _) in spots().items()})):
             x["couple_density"] = sc.density(b, x["level"])
             x["comfort"] = sc.comfort(x["couple_density"], x["level"])
         for i, x in enumerate(sorted(L, key=lambda x: -x["couple_density"])):
@@ -124,7 +143,7 @@ class World:
     """실시간 값 한 벌. 새로 받을 때마다 다시 만든다."""
     def __init__(self, rows):
         self.rows = rows
-        self.cal = calibrate(rows)
+        self.cal = calib()
         self.days = {}
 
     def at(self, d, h):
@@ -138,8 +157,12 @@ def river(a, b):
 
 
 def visit(x):
-    """일부러 갈 만한 곳. 명소 목록이 오기 전까지는 역 주변을 뺀 나머지로 본다."""
-    return x["category"] != "인구밀집지역"
+    """일부러 갈 만한 곳: 데이트 명소이거나 역 주변이 아닌 곳"""
+    return x["place_name"] in spots() or x["category"] != "인구밀집지역"
+
+
+def tags(x):
+    return set(TAGS[x["category"]]) | set(spots().get(x["place_name"], (0, ()))[1])
 
 
 def instead(day, x, n=2):
@@ -151,7 +174,7 @@ def instead(day, x, n=2):
 
 
 def brief(x):
-    return {k: x[k] for k in ("place_name", "gu", "category", "lat", "lng", "level", "level_name", "kind", "people", "couple_density", "comfort")}
+    return {k: x[k] for k in ("place_name", "gu", "category", "lat", "lng", "level", "level_name", "kind", "people", "couple_density", "comfort")} | {"date_spot": x["place_name"] in spots()}
 
 
 def course(w, d, h, x):
@@ -210,7 +233,7 @@ def judge(w, name, d, h, purpose="walk", tolerance="some", age="20", sex="N"):
         order = ["instead"] + [o for o in order if o != "instead"]
     return {"place": {k: x[k] for k in ("place_name", "gu", "category", "lat", "lng")}, "date": f"{d}", "hour": h,
             "verdict": {"step": step, "text": text, "comfort": now, "reason": why, "reason_source": "문구 틀", "better_hour": better, "note": note},
-            "couple": {"density": x["couple_density"], "rank": x["couple_rank"], "of": len(day.items), "young": x["young"], "date_pay": x["date_pay"] and round(x["date_pay"]), "visitor": x["visitor"], "kind": "추정"},
+            "couple": {"density": x["couple_density"], "rank": x["couple_rank"], "of": len(day.items), "young": x["young"], "date_pay": x["date_pay"] and round(x["date_pay"]), "visitor": x["visitor"], "date_spot": name in spots(), "kind": "추정"},
             "crowd": {"level": x["level"], "level_name": x["level_name"], "people": x["people"], "surge": x["surge"], "kind": x["kind"]},
             "timeline": line,
             "people": {"male": round(100 - x["female"], 1), "female": x["female"], "my_age": age, "my_age_share": round(share, 1), "meet_score": meet,
@@ -240,8 +263,8 @@ def ranking(w, chip, d, h, sex="N", limit=10):
         elif chip == "solo_meal":  # 결제가 30건도 안 되면 비중이 크게 흔들려 뺀다
             m = {x["place_name"]: sc.solo_meal(x["pay"]) for x in L}
             L = sorted((x for x in L if m[x["place_name"]] and m[x["place_name"]]["count"] >= 30), key=lambda x: (-m[x["place_name"]]["share"], x["level"])); s = lambda x: m[x["place_name"]]["share"]
-        else:  # 평소 사람이 많이 찾는 곳인데 그 시각에는 한산한 곳
-            L = sorted((x for x in L if visit(x) and x["visitor"] >= 70 and x["level"] <= 2), key=lambda x: (x["level"], -x["visitor"])); s = lambda x: x["visitor"]
+        else:  # 명소 30곳 가운데 그 시각에 한산한 곳
+            L = sorted((x for x in L if x["place_name"] in spots() and x["level"] <= 2), key=lambda x: (x["level"], -x["visitor"])); s = lambda x: x["visitor"]
         say = {"shelter": lambda x: f"커플 밀도 {x['couple_density']}점, 혼자 있기 편해요.", "calm": lambda x: f"혼잡도 {x['level_name']}, 기 빨릴 걱정이 적어요.",
                "meet": lambda x: f"20·30대 {x['young']}%, 남 {100 - x['female']:.0f} : 여 {x['female']:.0f}.", "solo_meal": lambda x: f"결제 {s(x)}%가 혼자 먹기 쉬운 업종이에요.",
                "hidden": lambda x: f"방문객이 {x['visitor']:.0f}%인 곳인데 이 시간엔 {x['level_name']}."}[chip]
@@ -252,10 +275,14 @@ def ranking(w, chip, d, h, sex="N", limit=10):
 def recommend(w, d, h, age="20", interests=()):
     """7.8 추천 장소 한 곳"""
     day = w.at(d, h)
-    pts = lambda x: x["comfort"] + 10 * any(t in TAGS[x["category"]] for t in interests)
+    pts = lambda x: x["comfort"] + 10 * any(t in tags(x) for t in interests)
     key = lambda x: (pts(x), x["ages"][AGE[age]])
     L = [x for x in day.items.values() if day.open(x) and visit(x)]
     x = max([x for x in L if x["level"] <= 2] or L, key=key)
-    hit = [t for t in interests if t in TAGS[x["category"]]]
+    hit = [t for t in interests if t in tags(x)]
     v = judge(w, x["place_name"], d, h, age=age)["verdict"]
     return {**brief(x), "date": f"{d}", "hour": h, "matched": hit, "verdict": v, "reason": v["reason"], "reason_source": "문구 틀"}
+
+
+if __name__ == "__main__":  # python engine.py : 지금 realtime.json 으로 기준을 다시 고정
+    sd.save("calib.json", calibrate(json.loads((sd.HERE / "realtime.json").read_text(encoding="utf-8"))["places"]), None)

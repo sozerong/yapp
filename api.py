@@ -56,6 +56,7 @@ def now():
         live = w.at(n.date(), n.hour).items
         for r in d["places"]:  # 커플 지수는 어느 주소에서나 PRD 7.2 커플 밀도 한 가지로 통일
             r["couple_index"], r["comfort"] = live[r["place_name"]]["couple_density"], live[r["place_name"]]["comfort"]
+            r["date_spot"] = r["place_name"] in engine.spots()
         _now.update(t=t, raw=d, world=w)
     return _now
 
