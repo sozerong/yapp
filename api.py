@@ -124,38 +124,34 @@ def places(gu: Optional[str] = Query(None, description="예: 강남구. 비우�
     return {"count": len(R), "places": [card(r) for r in R[:limit]]}
 
 
-_usual, _usual_lock = {}, threading.Lock()
-
-
-def usual():
-    today = datetime.now(sd.KST).date()
-    with _usual_lock:
-        if today not in _usual:
-            value = sd.usual(sd.api_key(), today)
-            _usual.clear(); _usual[today] = value
-        return _usual[today]
-
-
-@app.get("/gu", summary="자치구 25곳: 실시간 장소 요약과 평소 인구")
-def gu_summary(hour: Optional[int] = Query(None, ge=0, le=23, description="평소 값의 시각. 비우면 지금")):
-    """now: 구 안의 실시간 장소만 요약한 값. usual: 지난주 같은 요일, 같은 시각의 구 전체 생활인구."""
-    by = {}
+@app.get("/gu", summary="자치구 25곳의 실시간 요약")
+def gu_summary():
+    """구 안에 있는 실시간 장소만 요약한다. 중랑구는 장소가 없어 places 가 0."""
+    by, rank = {}, lambda r: (r["level"], r["couple_index"])
     for r in rows():
         by.setdefault(r["gu"], []).append(r)
-    h = datetime.now(sd.KST).hour if hour is None else hour
-    try:
-        u = usual()
-    except Exception as e:  # 평소 값이 없어도 실시간 요약은 보여 준다
-        print("평소 값 실패:", type(e).__name__)
-        u = None
-    out, rank = [], lambda r: (r["level"], r["couple_index"])
-    for name, _ in sd.GU.values():
+    out = []
+    for name in sd.GU.values():
         v = by.get(name, [])
-        out.append({"gu": name,
-                    "now": {"places": len(v), "levels": [sum(r["level"] == i for r in v) for i in (1, 2, 3, 4)],
-                            "calmest": min(v, key=rank)["place_name"], "busiest": max(v, key=rank)["place_name"]} if v else None,
-                    "usual": {"date": u["date"], "hour": h, **u["hours"][h][name], "people_by_hour": [x[name]["people"] for x in u["hours"]]} if u else None})
-    return sorted(out, key=lambda g: -(g["usual"] or {"density": 0})["density"])
+        out.append({"gu": name, "places": len(v), "levels": [sum(r["level"] == i for r in v) for i in (1, 2, 3, 4)],
+                    "calmest": min(v, key=rank)["place_name"] if v else None, "busiest": max(v, key=rank)["place_name"] if v else None})
+    return sorted(out, key=lambda g: -g["places"])
+
+
+@app.get("/estimate", summary="요일별 과거 데이터 기반 추정치: 인구, 남녀 비율, 나이대")
+def estimate(gu: str = Query("서울 전체", description="예: 강남구"), day: str = Query(..., pattern="^[월화수목금토일]$", description="월~일"),
+             hour: Optional[int] = Query(None, ge=0, le=23, description="비우면 24시간 전체")):
+    d = load("weekday.json", "weekday.json 이 없습니다. python solo_data.py weekday 를 실행하세요")
+    name = next((n for n in d["gu"] if n.startswith(gu)), None)
+    if not name:
+        raise HTTPException(404, f"'{gu}' 은(는) 서울 자치구가 아닙니다")
+    H = [{"hour": h, **c} for h, c in enumerate(d["gu"][name][sd.DAYS.index(day)])]
+    return {"gu": name, "day": day, "basis": f"{d['from']} ~ {d['to']} 같은 요일 {d['weeks']}번 평균", "hours": H if hour is None else [H[hour]]}
+
+
+@app.get("/weekday.json", include_in_schema=False)
+def weekday_file():
+    return FileResponse(sd.HERE / "weekday.json")
 
 
 @app.get("/analyze", summary="장소 분석: 가고 싶은 곳 하나를 입력")

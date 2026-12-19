@@ -2,6 +2,7 @@
 
 python solo_data.py live                 -> realtime.json  (121곳 실시간, 5분마다 실행)
 python solo_data.py forecast 202512.zip  -> forecast.json  (작년 크리스마스 기반 예보)
+python solo_data.py weekday               -> weekday.json   (최근 4주 요일별 추정치)
 python solo_data.py test                 -> 계산 검사
 
 키는 같은 폴더의 .env 에 SEOUL_API_KEY=... 로 둔다. 커밋하지 않는다.
@@ -26,9 +27,9 @@ def places():
         return [{**r, "lat": float(r["lat"]), "lng": float(r["lng"])} for r in csv.DictReader(f)]
 
 
-def save(name, data):
+def save(name, data, indent=1):
     tmp = HERE / (name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent, separators=None if indent else (",", ":")), encoding="utf-8")
     os.replace(tmp, HERE / name)  # 쓰는 중인 파일을 서버가 읽지 않도록 교체
 
 
@@ -131,44 +132,59 @@ def live():
     print(f"새로 받음 {fresh}/121곳, 저장 {len(rows)}곳")
 
 
-# ---------- 자치구 평소 값 ----------
-GU = {"11110": ("종로구", 23.9), "11140": ("중구", 10.1), "11170": ("용산구", 22.2), "11200": ("성동구", 16.7), "11215": ("광진구", 17.6),
-      "11230": ("동대문구", 14.5), "11260": ("중랑구", 18.0), "11290": ("성북구", 24.4), "11305": ("강북구", 23.7), "11320": ("도봉구", 20.7),
-      "11350": ("노원구", 35.5), "11380": ("은평구", 31.4), "11410": ("서대문구", 17.4), "11440": ("마포구", 23.9), "11470": ("양천구", 17.7),
-      "11500": ("강서구", 41.5), "11530": ("구로구", 20.1), "11545": ("금천구", 12.6), "11560": ("영등포구", 24.2), "11590": ("동작구", 16.5),
-      "11620": ("관악구", 30.1), "11650": ("서초구", 47.3), "11680": ("강남구", 38.3), "11710": ("송파구", 33.6), "11740": ("강동구", 24.7)}  # 이름, 면적 km2
+# ---------- 요일별 추정치 ----------
+GU = {"11110": "종로구", "11140": "중구", "11170": "용산구", "11200": "성동구", "11215": "광진구",
+      "11230": "동대문구", "11260": "중랑구", "11290": "성북구", "11305": "강북구", "11320": "도봉구",
+      "11350": "노원구", "11380": "은평구", "11410": "서대문구", "11440": "마포구", "11470": "양천구",
+      "11500": "강서구", "11530": "구로구", "11545": "금천구", "11560": "영등포구", "11590": "동작구",
+      "11620": "관악구", "11650": "서초구", "11680": "강남구", "11710": "송파구", "11740": "강동구"}
 
 
-def usual_rows(rows):
-    """행정동 427곳의 한 시각 생활인구를 자치구 25곳으로 합친다."""
+DAYS = "월화수목금토일"
+
+
+def gu_stats(rows, days=1):
+    """행정동 427곳의 생활인구를 서울 전체와 자치구 25곳으로 합친다. days일치를 함께 넣으면 하루 평균."""
     acc = defaultdict(lambda: defaultdict(float))
     for r in rows:
-        g = acc[r["H_DNG_CD"].strip()[:5]]
-        for c, v in r.items():
-            if c[0] in "MF" and c[1:].isdigit() and v != "*":
-                g[c[0]] += float(v)
-                g[int(c[1:]) // 10] += float(v)
-        g["pop"] += float(r["SPOP"])
+        for g in (acc[r["H_DNG_CD"].strip()[:5]], acc["seoul"]):
+            for c, v in r.items():
+                if c[0] in "MF" and c[1:].isdigit() and v != "*":
+                    g[c[0]] += float(v)
+                    g[int(c[1:]) // 10] += float(v)
+            g["pop"] += float(r["SPOP"])
     out = {}
-    for code, (name, area) in GU.items():
+    for code, name in [("seoul", "서울 전체")] + list(GU.items()):
         g = acc.get(code)
         if g:
-            t = sum(g[d] for d in range(8)) or 1
-            out[name] = {"people": round(g["pop"]), "density": round(g["pop"] / area), "female": round(100 * g["F"] / (g["M"] + g["F"] or 1), 1),
+            t, female = sum(g[d] for d in range(8)) or 1, round(100 * g["F"] / (g["M"] + g["F"] or 1), 1)
+            out[name] = {"people": round(g["pop"] / days), "male": round(100 - female, 1), "female": female,
                          "ages": {"0-9" if d == 0 else "70+" if d == 7 else f"{d}0s": round(100 * g[d] / t, 1) for d in range(8)}}
     return out
 
 
-def usual(key, today):
-    """지난주 같은 요일 24시간. 생활인구는 5일쯤 늦게 나온다."""
-    for weeks in (1, 2):
-        day = (today - timedelta(days=7 * weeks)).strftime("%Y%m%d")
-        base = f"http://openapi.seoul.go.kr:8088/{key}/json/Spop250mLocalResdDong/1/1000/{day}/"
-        with ThreadPoolExecutor(5) as ex:
-            R = list(ex.map(lambda h: get_url(f"{base}{h:02}").get("Spop250mLocalResdDong", {}).get("row", []), range(24)))
-        if all(R):
-            return {"date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "hours": [usual_rows(r) for r in R]}
-    raise LookupError("지난 2주 생활인구가 없습니다")
+def weekday(weeks=4):
+    """최근 4주 생활인구를 요일 x 시각으로 평균 내 weekday.json 으로 저장. 새 값이 필요할 때 한 번 실행."""
+    base = f"http://openapi.seoul.go.kr:8088/{api_key()}/json/Spop250mLocalResdDong/"
+    last = datetime.now(KST).date() - timedelta(days=3)
+    while "Spop250mLocalResdDong" not in get_url(f"{base}1/1/{last:%Y%m%d}"):  # 생활인구는 5일쯤 늦게 나온다
+        last -= timedelta(days=1)
+    slot = defaultdict(list)
+    jobs = [(last - timedelta(days=i), h) for i in range(7 * weeks) for h in range(24)]
+
+    def one(job):
+        d, h = job
+        row = get_url(f"{base}1/1000/{d:%Y%m%d}/{h:02}")["Spop250mLocalResdDong"]["row"]
+        assert len(row) > 400, f"{d} {h}시 {len(row)}행"
+        return d.weekday(), h, row
+    with ThreadPoolExecutor(8) as ex:
+        for w, h, row in ex.map(one, jobs):
+            slot[w, h] += row
+    cells = {k: gu_stats(v, weeks) for k, v in slot.items()}
+    names = ["서울 전체"] + list(GU.values())
+    save("weekday.json", {"from": f"{last - timedelta(days=7 * weeks - 1)}", "to": f"{last}", "weeks": weeks,
+                          "gu": {n: [[cells[w, h][n] for h in range(24)] for w in range(7)] for n in names}}, None)
+    print(f"weekday.json 저장: {last - timedelta(days=7 * weeks - 1)} ~ {last}")
 
 
 # ---------- 크리스마스 예보 ----------
@@ -249,8 +265,8 @@ def test():
     shop = lambda lv: {"CMRCL_RSB": [{"RSB_MID_CTGR": "한식", "RSB_PAYMENT_LVL": lv}, {"RSB_MID_CTGR": "병원", "RSB_PAYMENT_LVL": "분주한"}]}
     assert solo_meal(shop("한산한"), 1)["solo_meal"] == 100 and solo_meal(shop("분주한"), 4)["solo_meal"] == 0 and solo_meal(None, 1)["solo_meal"] is None
     dong = {"H_DNG_CD": "11260520     ", "SPOP": "180", "M00": "*", "M20": "30", "M25": "30", "F35": "60", "F70": "60"}
-    u = usual_rows([dong, dong])["중랑구"]  # 공백이 붙은 코드, 가려진 값 *
-    assert u["people"] == 360 and u["density"] == 20 and u["female"] == 66.7 and u["ages"]["20s"] == 33.3 and u["ages"]["70+"] == 33.3
+    u = gu_stats([dong, dong], 2)["중랑구"]  # 공백이 붙은 코드, 가려진 값 *, 2일 평균
+    assert u["people"] == 180 and u["male"] == 33.3 and u["female"] == 66.7 and u["ages"]["20s"] == 33.3 and u["ages"]["70+"] == 33.3
     import tempfile
     global save
     got, real = {}, save
@@ -277,5 +293,6 @@ if __name__ == "__main__":
     a = sys.argv[1:] or [""]
     if a[0] == "live": live()
     elif a[0] == "forecast" and len(a) == 2: forecast(a[1])
+    elif a[0] == "weekday": weekday()
     elif a[0] == "test": test()
     else: sys.exit(__doc__)
